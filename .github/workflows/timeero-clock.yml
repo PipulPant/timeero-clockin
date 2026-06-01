@@ -1,0 +1,119 @@
+name: Timeero Clock In/Out
+
+# GitHub Actions cron runs in UTC. Nepal time (NPT) is UTC+5:45 (no DST).
+# We schedule ~3 min BEFORE each window so we can then sleep until a random
+# moment INSIDE the window (GitHub cron itself can start a few minutes late).
+#
+#   Clock IN  window 17:30-17:40 NPT  -> schedule 17:27 NPT = 11:42 UTC -> '42 11 * * *'
+#   Clock OUT window 02:00-02:10 NPT  -> schedule 01:57 NPT = 20:12 UTC -> '12 20 * * *'
+on:
+  schedule:
+    - cron: '42 11 * * *'   # clock in
+    - cron: '12 20 * * *'   # clock out
+  workflow_dispatch:        # manual run (runs immediately, no waiting)
+    inputs:
+      action:
+        description: 'clockin or clockout'
+        required: true
+        default: 'clockin'
+        type: choice
+        options: [clockin, clockout]
+
+concurrency:
+  group: timeero-clock
+  cancel-in-progress: false
+
+jobs:
+  clock:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Decide action
+        id: act
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "action=${{ github.event.inputs.action }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "42 11 * * *" ]; then
+            echo "action=clockin" >> "$GITHUB_OUTPUT"
+          else
+            echo "action=clockout" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Wait until a random time inside the window
+        if: github.event_name == 'schedule'
+        env:
+          ACTION: ${{ steps.act.outputs.action }}
+        run: |
+          set -euo pipefail
+          # Window start (NPT) and length in seconds, per action.
+          if [ "$ACTION" = "clockin" ]; then
+            WIN_START="17:30:00"; WIN_LEN=600   # 17:30 -> 17:40
+          else
+            WIN_START="02:00:00"; WIN_LEN=600   # 02:00 -> 02:10
+          fi
+
+          DAY=$(TZ=Asia/Kathmandu date +%Y-%m-%d)
+          START_EPOCH=$(TZ=Asia/Kathmandu date -d "$DAY $WIN_START" +%s)
+          OFFSET=$(( RANDOM % WIN_LEN ))                 # random 0..599 sec
+          TARGET=$(( START_EPOCH + OFFSET ))
+          NOW=$(date +%s)
+          SLEEP=$(( TARGET - NOW ))
+          [ "$SLEEP" -lt 0 ] && SLEEP=0                  # cron started late -> go now
+
+          echo "Window starts: $(TZ=Asia/Kathmandu date -d @$START_EPOCH)"
+          echo "Random target: $(TZ=Asia/Kathmandu date -d @$TARGET)  (offset ${OFFSET}s)"
+          echo "Sleeping ${SLEEP}s..."
+          sleep "$SLEEP"
+
+      - name: Login and clock
+        env:
+          TIMEERO_EMAIL: ${{ secrets.TIMEERO_EMAIL }}
+          TIMEERO_PASSWORD: ${{ secrets.TIMEERO_PASSWORD }}
+          ACTION: ${{ steps.act.outputs.action }}
+        run: |
+          set -euo pipefail
+
+          # Timestamp in Nepal local time regardless of the runner's UTC clock.
+          CT=$(TZ=Asia/Kathmandu date +"%Y-%m-%dT%H:%M:%S+05:45")
+          echo "Action: $ACTION  |  clock time (NPT): $CT"
+
+          # 1) Log in to get a fresh API token.
+          RESP=$(curl -s https://backend.timeero.com/api/v2/auth/login \
+            -H 'accept: application/json, text/plain, */*' \
+            -H 'content-type: application/json' \
+            -H 'origin: https://app.timeero.com' \
+            -H 'referer: https://app.timeero.com/' \
+            --data-raw "{\"email\":\"${TIMEERO_EMAIL}\",\"password\":\"${TIMEERO_PASSWORD}\"}")
+
+          TOKEN=$(printf '%s' "$RESP" | sed -n 's/.*"apiToken"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+          if [ -z "$TOKEN" ]; then
+            echo "::error::Login failed (no apiToken). Response: $RESP"
+            exit 1
+          fi
+          echo "Login OK (token ${TOKEN%%|*}|****)"
+
+          # 2) Build the request for the chosen action.
+          if [ "$ACTION" = "clockin" ]; then
+            URL=https://backend.timeero.com/api/v2/users-clockin
+            BODY="{\"job_id\":271899,\"task_id\":16570,\"notes\":\"\",\"offset\":\"+05:45\",\"timezone\":\"Asia/Katmandu\",\"clock_in_time\":\"${CT}\",\"mileage\":0,\"custom_fields\":{},\"latitude\":27.66248075594642,\"longitude\":85.34680066236821}"
+          else
+            URL=https://backend.timeero.com/api/v2/users-clockout
+            BODY="{\"user_id\":100504,\"timezone\":\"Asia/Katmandu\",\"mileage\":0,\"offset\":\"+05:45\",\"clock_out_time\":\"${CT}\",\"notes\":\"\",\"latitude\":27.66224391734787,\"longitude\":85.34673192561755,\"custom_fields\":{}}"
+          fi
+
+          # 3) Send it and check the real HTTP status.
+          CODE=$(curl -s -o /tmp/resp.json -w "%{http_code}" "$URL" \
+            -H 'accept: application/json, text/plain, */*' \
+            -H "authorization: Bearer ${TOKEN}" \
+            -H 'content-type: application/json' \
+            -H 'origin: https://app.timeero.com' \
+            -H 'referer: https://app.timeero.com/' \
+            --data-raw "$BODY")
+
+          echo "HTTP $CODE"
+          cat /tmp/resp.json || true
+          echo ""
+          if [ "$CODE" -lt 200 ] || [ "$CODE" -ge 300 ]; then
+            echo "::error::Clock $ACTION failed (HTTP $CODE)"
+            exit 1
+          fi
+          echo "Clock $ACTION SUCCESS (HTTP $CODE)"
