@@ -1,15 +1,28 @@
 name: Timeero Clock In/Out
 
 # GitHub Actions cron runs in UTC. Nepal time (NPT) is UTC+5:45 (no DST).
-# We schedule ~3 min BEFORE each window so we can then sleep until a random
-# moment INSIDE the window (GitHub cron itself can start a few minutes late).
 #
-#   Clock IN  window 17:30-17:40 NPT  -> schedule 17:27 NPT = 11:42 UTC -> '42 11 * * *'
-#   Clock OUT window 02:00-02:10 NPT  -> schedule 01:57 NPT = 20:12 UTC -> '12 20 * * *'
+# GitHub's `schedule` trigger is BEST-EFFORT: runs are routinely delayed and
+# sometimes silently dropped. To survive that, we fire THREE attempts per
+# window (~5 min apart). The job is IDEMPOTENT — it checks current clock state
+# via /workingUsers and no-ops if already in the desired state — so the extra
+# attempts can never double-clock.
+#
+#   Clock IN  window 17:30-17:40 NPT
+#     attempts 17:27 / 17:32 / 17:37 NPT = 11:42 / 11:47 / 11:52 UTC
+#   Clock OUT window 02:00-02:10 NPT
+#     attempts 01:57 / 02:02 / 02:07 NPT = 20:12 / 20:17 / 20:22 UTC
 on:
   schedule:
-    - cron: '42 11 * * *'   # clock in
-    - cron: '12 20 * * *'   # clock out
+    - cron: '42 11 * * *'   # clock in  (attempt 1)
+    - cron: '47 11 * * *'   # clock in  (attempt 2)
+    - cron: '52 11 * * *'   # clock in  (attempt 3)
+    - cron: '12 20 * * *'   # clock out (attempt 1)
+    - cron: '17 20 * * *'   # clock out (attempt 2)
+    - cron: '22 20 * * *'   # clock out (attempt 3)
+    # --- TEMPORARY TEST CRONS (remove after verifying auto-trigger) ---
+    - cron: '36 13 * * *'   # TEST clock out (13:36 UTC)
+    - cron: '37 13 * * *'   # TEST clock in  (13:37 UTC)
   workflow_dispatch:        # manual run (runs immediately, no waiting)
     inputs:
       action:
@@ -32,14 +45,18 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "action=${{ github.event.inputs.action }}" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event.schedule }}" = "42 11 * * *" ]; then
-            echo "action=clockin" >> "$GITHUB_OUTPUT"
           else
-            echo "action=clockout" >> "$GITHUB_OUTPUT"
+            case "${{ github.event.schedule }}" in
+              "36 13 * * *") echo "action=clockout" >> "$GITHUB_OUTPUT" ;;  # TEST
+              "37 13 * * *") echo "action=clockin"  >> "$GITHUB_OUTPUT" ;;  # TEST
+              *"11 * * *")   echo "action=clockin"  >> "$GITHUB_OUTPUT" ;;
+              *)             echo "action=clockout" >> "$GITHUB_OUTPUT" ;;
+            esac
           fi
 
       - name: Wait until a random time inside the window
-        if: github.event_name == 'schedule'
+        # Skip the wait for TEST crons so they fire immediately.
+        if: github.event_name == 'schedule' && github.event.schedule != '36 13 * * *' && github.event.schedule != '37 13 * * *'
         env:
           ACTION: ${{ steps.act.outputs.action }}
         run: |
@@ -69,6 +86,7 @@ jobs:
           TIMEERO_EMAIL: ${{ secrets.TIMEERO_EMAIL }}
           TIMEERO_PASSWORD: ${{ secrets.TIMEERO_PASSWORD }}
           ACTION: ${{ steps.act.outputs.action }}
+          USER_ID: '100504'
         run: |
           set -euo pipefail
 
@@ -91,16 +109,40 @@ jobs:
           fi
           echo "Login OK (token ${TOKEN%%|*}|****)"
 
-          # 2) Build the request for the chosen action.
+          # 2) IDEMPOTENCY: check whether this user is currently clocked in.
+          #    /workingUsers?working=true returns { payload: [ { user_id, ... } ] }.
+          WU=$(curl -s "https://backend.timeero.com/api/v2/workingUsers?working=true&group_ids=" \
+            -H 'accept: application/json, text/plain, */*' \
+            -H "authorization: Bearer ${TOKEN}" \
+            -H 'content-type: application/json' \
+            -H 'origin: https://app.timeero.com' \
+            -H 'referer: https://app.timeero.com/')
+
+          if printf '%s' "$WU" | grep -Eq "\"user_id\"[[:space:]]*:[[:space:]]*${USER_ID}([^0-9]|$)"; then
+            CLOCKED_IN=yes
+          else
+            CLOCKED_IN=no
+          fi
+          echo "Currently clocked in: $CLOCKED_IN"
+
+          # No-op if already in the desired state (makes redundant attempts safe).
+          if [ "$ACTION" = "clockin" ] && [ "$CLOCKED_IN" = "yes" ]; then
+            echo "Already clocked in — nothing to do."; exit 0
+          fi
+          if [ "$ACTION" = "clockout" ] && [ "$CLOCKED_IN" = "no" ]; then
+            echo "Already clocked out (not currently working) — nothing to do."; exit 0
+          fi
+
+          # 3) Build the request for the chosen action.
           if [ "$ACTION" = "clockin" ]; then
             URL=https://backend.timeero.com/api/v2/users-clockin
             BODY="{\"job_id\":271899,\"task_id\":16570,\"notes\":\"\",\"offset\":\"+05:45\",\"timezone\":\"Asia/Katmandu\",\"clock_in_time\":\"${CT}\",\"mileage\":0,\"custom_fields\":{},\"latitude\":27.66248075594642,\"longitude\":85.34680066236821}"
           else
             URL=https://backend.timeero.com/api/v2/users-clockout
-            BODY="{\"user_id\":100504,\"timezone\":\"Asia/Katmandu\",\"mileage\":0,\"offset\":\"+05:45\",\"clock_out_time\":\"${CT}\",\"notes\":\"\",\"latitude\":27.66224391734787,\"longitude\":85.34673192561755,\"custom_fields\":{}}"
+            BODY="{\"user_id\":${USER_ID},\"timezone\":\"Asia/Katmandu\",\"mileage\":0,\"offset\":\"+05:45\",\"clock_out_time\":\"${CT}\",\"notes\":\"\",\"latitude\":27.66224391734787,\"longitude\":85.34673192561755,\"custom_fields\":{}}"
           fi
 
-          # 3) Send it and check the real HTTP status.
+          # 4) Send it and check the real HTTP status.
           CODE=$(curl -s -o /tmp/resp.json -w "%{http_code}" "$URL" \
             -H 'accept: application/json, text/plain, */*' \
             -H "authorization: Bearer ${TOKEN}" \
