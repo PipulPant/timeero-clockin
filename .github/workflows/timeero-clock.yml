@@ -20,7 +20,7 @@ on:
     - cron: '12 20 * * *'   # clock out (attempt 1)
     - cron: '17 20 * * *'   # clock out (attempt 2)
     - cron: '22 20 * * *'   # clock out (attempt 3)
-  workflow_dispatch:        # manual run (runs immediately, no waiting)
+  workflow_dispatch:        # manual / external trigger (e.g. cron-job.org)
     inputs:
       action:
         description: 'clockin or clockout'
@@ -28,6 +28,12 @@ on:
         default: 'clockin'
         type: choice
         options: [clockin, clockout]
+      jitter:
+        description: 'Randomize the time within the window (so daily timestamps vary). Set false for an immediate run.'
+        required: false
+        default: 'true'
+        type: choice
+        options: ['true', 'false']
 
 concurrency:
   group: timeero-clock
@@ -50,7 +56,9 @@ jobs:
           fi
 
       - name: Wait until a random time inside the window
-        if: github.event_name == 'schedule'
+        # Runs for native cron AND for external/manual dispatch unless jitter=false.
+        # This keeps daily clock-in/out timestamps human-like instead of identical.
+        if: github.event_name == 'schedule' || github.event.inputs.jitter == 'true'
         env:
           ACTION: ${{ steps.act.outputs.action }}
         run: |
