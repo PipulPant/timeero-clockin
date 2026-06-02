@@ -1,5 +1,14 @@
 # Reliable external trigger (cron-job.org → GitHub)
 
+> STATUS: ✅ CONFIGURED & VERIFIED (2026-06-02)
+> cron-job.org jobs created via API and tested end-to-end:
+>   - jobId 7724796  "Timeero clock IN"   17:33 Asia/Kathmandu
+>   - jobId 7724797  "Timeero clock OUT"  02:05 Asia/Kathmandu
+> A test trigger at 20:02 NPT produced GitHub run #26825763103 (success, idempotent no-op).
+> Manage jobs at https://console.cron-job.org/ or via the cron-job.org REST API.
+> The steps below document how it was set up / how to reconfigure.
+
+
 GitHub's built-in `schedule` cron is best-effort and frequently delayed or dropped.
 This sets up a punctual external scheduler that calls GitHub's `workflow_dispatch`
 API, which runs the workflow **immediately**. The workflow's idempotency check
