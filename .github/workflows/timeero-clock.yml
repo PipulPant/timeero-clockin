@@ -109,37 +109,17 @@ jobs:
           fi
           echo "Login OK (token ${TOKEN%%|*}|****)"
 
-          # 2) IDEMPOTENCY: check whether this user is currently clocked in.
-          #    /workingUsers?working=true returns { payload: [ { user_id, ... } ] }.
-          WU=$(curl -s "https://backend.timeero.com/api/v2/workingUsers?working=true&group_ids=" \
-            -H 'accept: application/json, text/plain, */*' \
-            -H "authorization: Bearer ${TOKEN}" \
-            -H 'content-type: application/json' \
-            -H 'origin: https://app.timeero.com' \
-            -H 'referer: https://app.timeero.com/')
-
-          if printf '%s' "$WU" | grep -Eq "\"user_id\"[[:space:]]*:[[:space:]]*${USER_ID}([^0-9]|$)"; then
-            CLOCKED_IN=yes
-          else
-            CLOCKED_IN=no
-          fi
-          echo "Currently clocked in: $CLOCKED_IN"
-
-          # No-op if already in the desired state (makes redundant attempts safe).
-          if [ "$ACTION" = "clockin" ] && [ "$CLOCKED_IN" = "yes" ]; then
-            echo "Already clocked in — nothing to do."; exit 0
-          fi
-          if [ "$ACTION" = "clockout" ] && [ "$CLOCKED_IN" = "no" ]; then
-            echo "Already clocked out (not currently working) — nothing to do."; exit 0
-          fi
-
-          # 3) Build the request for the chosen action.
+          # 2) Build the request for the chosen action.
+          #    OK_PATTERN = the API's "already in the desired state" message. We treat
+          #    that as success so redundant attempts are idempotent (no double-clock).
           if [ "$ACTION" = "clockin" ]; then
             URL=https://backend.timeero.com/api/v2/users-clockin
             BODY="{\"job_id\":271899,\"task_id\":16570,\"notes\":\"\",\"offset\":\"+05:45\",\"timezone\":\"Asia/Katmandu\",\"clock_in_time\":\"${CT}\",\"mileage\":0,\"custom_fields\":{},\"latitude\":27.66248075594642,\"longitude\":85.34680066236821}"
+            OK_PATTERN="already clocked in"
           else
             URL=https://backend.timeero.com/api/v2/users-clockout
             BODY="{\"user_id\":${USER_ID},\"timezone\":\"Asia/Katmandu\",\"mileage\":0,\"offset\":\"+05:45\",\"clock_out_time\":\"${CT}\",\"notes\":\"\",\"latitude\":27.66224391734787,\"longitude\":85.34673192561755,\"custom_fields\":{}}"
+            OK_PATTERN="already clocked out|not clocked in|no active clock|not currently clocked"
           fi
 
           # 4) Send it and check the real HTTP status.
@@ -154,8 +134,15 @@ jobs:
           echo "HTTP $CODE"
           cat /tmp/resp.json || true
           echo ""
-          if [ "$CODE" -lt 200 ] || [ "$CODE" -ge 300 ]; then
+
+          # Success = 2xx. Idempotent no-op = the API says we're already in the
+          # desired state (e.g. "User is already clocked in") -> treat as success
+          # so redundant attempts never fail or double-clock.
+          if [ "$CODE" -ge 200 ] && [ "$CODE" -lt 300 ]; then
+            echo "Clock $ACTION SUCCESS (HTTP $CODE)"
+          elif grep -qiE "$OK_PATTERN" /tmp/resp.json; then
+            echo "Already in desired state for '$ACTION' (HTTP $CODE) — idempotent no-op, treating as success."
+          else
             echo "::error::Clock $ACTION failed (HTTP $CODE)"
             exit 1
           fi
-          echo "Clock $ACTION SUCCESS (HTTP $CODE)"
