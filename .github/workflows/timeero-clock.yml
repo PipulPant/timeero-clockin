@@ -20,9 +20,6 @@ on:
     - cron: '12 20 * * *'   # clock out (attempt 1)
     - cron: '17 20 * * *'   # clock out (attempt 2)
     - cron: '22 20 * * *'   # clock out (attempt 3)
-    # --- TEMPORARY TEST CRONS (remove after verifying auto-trigger) ---
-    - cron: '36 13 * * *'   # TEST clock out (13:36 UTC)
-    - cron: '37 13 * * *'   # TEST clock in  (13:37 UTC)
   workflow_dispatch:        # manual run (runs immediately, no waiting)
     inputs:
       action:
@@ -47,16 +44,13 @@ jobs:
             echo "action=${{ github.event.inputs.action }}" >> "$GITHUB_OUTPUT"
           else
             case "${{ github.event.schedule }}" in
-              "36 13 * * *") echo "action=clockout" >> "$GITHUB_OUTPUT" ;;  # TEST
-              "37 13 * * *") echo "action=clockin"  >> "$GITHUB_OUTPUT" ;;  # TEST
-              *"11 * * *")   echo "action=clockin"  >> "$GITHUB_OUTPUT" ;;
-              *)             echo "action=clockout" >> "$GITHUB_OUTPUT" ;;
+              *"11 * * *") echo "action=clockin"  >> "$GITHUB_OUTPUT" ;;
+              *)           echo "action=clockout" >> "$GITHUB_OUTPUT" ;;
             esac
           fi
 
       - name: Wait until a random time inside the window
-        # Skip the wait for TEST crons so they fire immediately.
-        if: github.event_name == 'schedule' && github.event.schedule != '36 13 * * *' && github.event.schedule != '37 13 * * *'
+        if: github.event_name == 'schedule'
         env:
           ACTION: ${{ steps.act.outputs.action }}
         run: |
