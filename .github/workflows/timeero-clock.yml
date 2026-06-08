@@ -14,12 +14,16 @@ name: Timeero Clock In/Out
 #     attempts 01:57 / 02:02 / 02:07 NPT = 20:12 / 20:17 / 20:22 UTC
 on:
   schedule:
-    - cron: '42 11 * * *'   # clock in  (attempt 1)
-    - cron: '47 11 * * *'   # clock in  (attempt 2)
-    - cron: '52 11 * * *'   # clock in  (attempt 3)
-    - cron: '12 20 * * *'   # clock out (attempt 1)
-    - cron: '17 20 * * *'   # clock out (attempt 2)
-    - cron: '22 20 * * *'   # clock out (attempt 3)
+    # Day-of-week 1-5 = Mon-Fri (UTC). NPT work day == UTC calendar day for BOTH
+    # actions: clock-in 11:42 UTC (=17:27 NPT same day), clock-out 20:12 UTC
+    # (=02:00 NPT next morning, but still the same UTC day). So 1-5 in UTC
+    # correctly skips Sat/Sun without any midnight-UTC spillover.
+    - cron: '42 11 * * 1-5'   # clock in  (attempt 1)
+    - cron: '47 11 * * 1-5'   # clock in  (attempt 2)
+    - cron: '52 11 * * 1-5'   # clock in  (attempt 3)
+    - cron: '12 20 * * 1-5'   # clock out (attempt 1)
+    - cron: '17 20 * * 1-5'   # clock out (attempt 2)
+    - cron: '22 20 * * 1-5'   # clock out (attempt 3)
   workflow_dispatch:        # manual / external trigger (e.g. cron-job.org)
     inputs:
       action:
