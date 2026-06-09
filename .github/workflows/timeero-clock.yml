@@ -53,9 +53,13 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "action=${{ github.event.inputs.action }}" >> "$GITHUB_OUTPUT"
           else
+            # Match on the HOUR field only (2nd field) so this is robust to the
+            # day-of-week field. Clock-in crons run at hour 11 UTC, clock-out at
+            # hour 20 UTC. NOTE: matching the full cron string here is fragile —
+            # it broke once when the day-of-week field changed from '*' to '1-5'.
             case "${{ github.event.schedule }}" in
-              *"11 * * *") echo "action=clockin"  >> "$GITHUB_OUTPUT" ;;
-              *)           echo "action=clockout" >> "$GITHUB_OUTPUT" ;;
+              *" 11 "*) echo "action=clockin"  >> "$GITHUB_OUTPUT" ;;
+              *)        echo "action=clockout" >> "$GITHUB_OUTPUT" ;;
             esac
           fi
 
