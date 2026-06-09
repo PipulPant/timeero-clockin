@@ -1,14 +1,13 @@
 # Reliable external trigger (cron-job.org → GitHub)
 
-> STATUS: ✅ CONFIGURED & VERIFIED (2026-06-02)
-> ⚠️ ACTION NEEDED (2026-06-08): the two jobs below were created to fire DAILY.
->    They must be restricted to weekdays in the cron-job.org console (see the
->    "Weekdays only" section under Step 2). The GitHub native crons were already
->    fixed in timeero-clock.yml; this external trigger has NOT yet been updated.
-> cron-job.org jobs created via API and tested end-to-end:
->   - jobId 7724796  "Timeero clock IN"   17:33 Asia/Kathmandu  → set days Mon–Fri
->   - jobId 7724797  "Timeero clock OUT"  02:05 Asia/Kathmandu  → set days Tue–Sat
-> A test trigger at 20:02 NPT produced GitHub run #26825763103 (success, idempotent no-op).
+> STATUS: ✅ CONFIGURED & VERIFIED — weekdays only (2026-06-09)
+> cron-job.org jobs are live and restricted to weekdays (verified via API):
+>   - jobId 7724796  "Timeero clock IN"   17:30 Asia/Kathmandu  days Mon–Fri
+>   - jobId 7724797  "Timeero clock OUT"  02:00 Asia/Kathmandu  days Tue–Sat
+>     (clock-out runs Tue–Sat because each Mon–Fri shift is closed the NEXT
+>      morning — e.g. Friday's shift clocks out Saturday 02:00 NPT.)
+> The GitHub native `schedule` crons in timeero-clock.yml are the backup and are
+> also weekday-restricted (cron day-of-week 1-5).
 > Manage jobs at https://console.cron-job.org/ or via the cron-job.org REST API.
 > The steps below document how it was set up / how to reconfigure.
 
@@ -59,8 +58,8 @@ two jobs do NOT use the same day-of-week set, because clock-out happens the
 
 | Work day (NPT) | Clock IN | Clock OUT  |
 |----------------|----------|------------|
-| Mon            | Mon 17:33| Tue 02:05  |
-| Fri            | Fri 17:33| **Sat 02:05** |
+| Mon            | Mon 17:30| Tue 02:00  |
+| Fri            | Fri 17:30| **Sat 02:00** |
 
 - **Clock IN**  runs **Mon–Fri** (NPT days `1-5`).
 - **Clock OUT** runs **Tue–Sat** (NPT days `2-6`) — Friday's shift is clocked out
@@ -71,16 +70,16 @@ two jobs do NOT use the same day-of-week set, because clock-out happens the
 ### Job A — Clock IN
 - **Title:** `Timeero clock IN`
 - **Request body:** `{"ref":"main","inputs":{"action":"clockin"}}`
-- **Schedule:** 17:33 Asia/Kathmandu  ( = 11:48 UTC ), **weekdays only**
-  - If cron-job.org timezone = Asia/Kathmandu: set time **17:33**, days **Mon–Fri**
-  - If it uses UTC: cron `48 11 * * 1-5`
+- **Schedule:** 17:30 Asia/Kathmandu  ( = 11:45 UTC ), **weekdays only**
+  - If cron-job.org timezone = Asia/Kathmandu: set time **17:30**, days **Mon–Fri**
+  - If it uses UTC: cron `45 11 * * 1-5`
 
 ### Job B — Clock OUT
 - **Title:** `Timeero clock OUT`
 - **Request body:** `{"ref":"main","inputs":{"action":"clockout"}}`
-- **Schedule:** 02:05 Asia/Kathmandu  ( = 20:20 UTC ), **weekdays' shifts only**
-  - If cron-job.org timezone = Asia/Kathmandu: set time **02:05**, days **Tue–Sat** (the morning after each Mon–Fri shift)
-  - If it uses UTC: cron `20 20 * * 1-5`
+- **Schedule:** 02:00 Asia/Kathmandu  ( = 20:15 UTC ), **weekdays' shifts only**
+  - If cron-job.org timezone = Asia/Kathmandu: set time **02:00**, days **Tue–Sat** (the morning after each Mon–Fri shift)
+  - If it uses UTC: cron `15 20 * * 1-5`
 
 ---
 
