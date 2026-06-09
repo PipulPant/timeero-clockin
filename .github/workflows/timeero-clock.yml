@@ -92,6 +92,7 @@ jobs:
           sleep "$SLEEP"
 
       - name: Login and clock
+        id: clock
         env:
           TIMEERO_EMAIL: ${{ secrets.TIMEERO_EMAIL }}
           TIMEERO_PASSWORD: ${{ secrets.TIMEERO_PASSWORD }}
@@ -103,6 +104,8 @@ jobs:
           # Timestamp in Nepal local time regardless of the runner's UTC clock.
           CT=$(TZ=Asia/Kathmandu date +"%Y-%m-%dT%H:%M:%S+05:45")
           echo "Action: $ACTION  |  clock time (NPT): $CT"
+          # Expose to the notify step (pretty NPT time without the offset suffix).
+          echo "ct=$(TZ=Asia/Kathmandu date +'%Y-%m-%d %H:%M')" >> "$GITHUB_OUTPUT"
 
           # 1) Log in to get a fresh API token.
           RESP=$(curl -s https://backend.timeero.com/api/v2/auth/login \
@@ -144,15 +147,53 @@ jobs:
           echo "HTTP $CODE"
           cat /tmp/resp.json || true
           echo ""
+          echo "http=$CODE" >> "$GITHUB_OUTPUT"
 
           # Success = 2xx. Idempotent no-op = the API says we're already in the
           # desired state (e.g. "User is already clocked in") -> treat as success
           # so redundant attempts never fail or double-clock.
           if [ "$CODE" -ge 200 ] && [ "$CODE" -lt 300 ]; then
             echo "Clock $ACTION SUCCESS (HTTP $CODE)"
+            echo "result=success" >> "$GITHUB_OUTPUT"
           elif grep -qiE "$OK_PATTERN" /tmp/resp.json; then
             echo "Already in desired state for '$ACTION' (HTTP $CODE) — idempotent no-op, treating as success."
+            echo "result=noop" >> "$GITHUB_OUTPUT"
           else
             echo "::error::Clock $ACTION failed (HTTP $CODE)"
+            echo "result=failed" >> "$GITHUB_OUTPUT"
             exit 1
           fi
+
+      - name: Notify Telegram
+        # Runs even when the clock step fails, so failures still ping you.
+        # No-ops quietly if the Telegram secrets aren't set.
+        if: always()
+        env:
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ACTION: ${{ steps.act.outputs.action }}
+          RESULT: ${{ steps.clock.outputs.result }}
+          CT: ${{ steps.clock.outputs.ct }}
+          HTTP: ${{ steps.clock.outputs.http }}
+          EVENT: ${{ github.event_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          if [ -z "${TG_TOKEN:-}" ] || [ -z "${TG_CHAT:-}" ]; then
+            echo "Telegram secrets not set — skipping notification."
+            exit 0
+          fi
+          # If the clock step crashed before writing an output, call it a failure.
+          RESULT="${RESULT:-failed}"
+          DIR="${ACTION#clock}"            # clockin -> in, clockout -> out
+          case "$RESULT" in
+            success) ICON="✅"; STATE="succeeded" ;;
+            noop)    ICON="ℹ️"; STATE="no-op (already clocked ${DIR})" ;;
+            *)       ICON="❌"; STATE="FAILED" ;;
+          esac
+          NL=$'\n'
+          TEXT="${ICON} Timeero clock ${DIR} ${STATE}${NL}Time: ${CT:-?} NPT${NL}Trigger: ${EVENT} | HTTP ${HTTP:-?}${NL}${RUN_URL}"
+          curl -s -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TG_CHAT}" \
+            --data-urlencode "text=${TEXT}" \
+            -o /dev/null -w "Telegram sendMessage HTTP %{http_code}\n"
